@@ -339,7 +339,8 @@ p.help{font-size:12.5px;color:var(--dim);line-height:1.7;margin:8px 0 0}
       <summary>画面の要素を調べる（不具合報告用）</summary>
       <div class="body">
         <p class="help">うまく動かないときに使います。<b>その状態のまま</b>下のボタンを押し、出てきた内容をそのまま伝えてください。本体のAPIの形と、画面に重なっている要素が出ます。</p>
-        <button id="reviveBtn">本体を動かし直す</button>
+        <button id="soundBtn">音を確かめる</button>
+        <button id="reviveBtn" style="margin-left:8px">本体を動かし直す</button>
         <button id="probeBtn" style="margin-left:8px">いまの状態を書き出す</button>
         <pre id="probe">未実行</pre>
       </div>
@@ -836,6 +837,8 @@ function apiText(){
   L.push("core: "+(window.EJS_core||"?"));
   L.push("paused: "+kind(e,"paused")+" / play: "+kind(e,"play")+" / pause: "+kind(e,"pause"));
   if(e.canvas) L.push("canvas: "+e.canvas.width+"x"+e.canvas.height);
+  L.push("EJS_emulator の関数:");
+  L.push("  "+fnsOf(e).join(", "));
   if(gm){
     try{ L.push("supportsStates(): "+(typeof gm.supportsStates==="function"?String(gm.supportsStates()):"無し")); }
     catch(err){ L.push("supportsStates(): 例外 "+err.message); }
@@ -858,8 +861,86 @@ async function emuReport(){
   collectAudio();
   L.push("音声: "+(audioCtxs.length?audioCtxs.map(c=>c.state).join(", "):"未捕捉")
     +(audioCtxs.some(c=>c.state!=="running")?" ← running でないと本体が止まります":""));
+  // running でも実際に音を処理しているとは限らない。時計が進むかで確かめる
+  if(audioCtxs.length){
+    const c=audioCtxs[0], t0=c.currentTime;
+    await new Promise(r=>setTimeout(r,250));
+    L.push("音声の時計: "+t0.toFixed(2)+" → "+c.currentTime.toFixed(2)
+      +(c.currentTime>t0 ? "（処理は動いています。無音なら端末かタブのミュート）"
+                         : "（止まっています）"));
+  }
+  const v=ejsVolumeInfo();
+  if(v&&Object.keys(v).length)
+    L.push("本体の音量: "+Object.entries(v).map(([k,x])=>k+"="+x).join(", "));
   return L.join("\n");
 }
+/* ---------- 音の切り分け ----------
+   「音が出ない」の原因は大きく2つあり、対処が正反対になる。
+   (a) iOS/Safari 側で鳴らせない（AudioContext が止まっている、タブや本体がミュート）
+   (b) EmulatorJS 側の音量が0、またはミュートになっている
+   エミュレータと同じ AudioContext でテスト音を鳴らせば、利用者が耳で区別できる。
+   テスト音が聞こえるのに game の音が出ない →(b)、どちらも無音 →(a) */
+function ejsVolumeInfo(){
+  const e=window.EJS_emulator; if(!e) return null;
+  const out={};
+  for(const k of ["volume","muted","isMuted","preMuteVolume"]){
+    try{ if(e[k]!==undefined) out[k]=String(e[k]); }catch(_){}
+  }
+  for(const k of ["setVolume","toggleMute","mute","unmute"]){
+    try{ if(typeof e[k]==="function") out[k]="関数("+e[k].length+"引数)"; }catch(_){}
+  }
+  return out;
+}
+/* 本体側が無音になっていたら戻す。名前は版によって違うので順に試す */
+function ejsUnmute(){
+  const e=window.EJS_emulator; if(!e) return "";
+  const done=[];
+  try{
+    if(e.muted===true||e.isMuted===true){
+      if(typeof e.toggleMute==="function"){ e.toggleMute(); done.push("ミュート解除"); }
+      else if(typeof e.unmute==="function"){ e.unmute(); done.push("ミュート解除"); }
+      else { try{ e.muted=false; e.isMuted=false; done.push("ミュート解除"); }catch(_){} }
+    }
+    const v=Number(e.volume);
+    if(!isNaN(v)&&v<=0.01){
+      if(typeof e.setVolume==="function"){ e.setVolume(0.6); done.push("音量を0.6に"); }
+      else { try{ e.volume=0.6; done.push("音量を0.6に"); }catch(_){} }
+    }
+  }catch(_){}
+  return done.join("・");
+}
+/* エミュレータと同じ AudioContext で短いテスト音を鳴らす */
+async function beepTest(){
+  collectAudio();
+  let c=audioCtxs[0];
+  if(!c){
+    const AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC) return {ok:false,why:"この端末では音を扱えません"};
+    c=new AC(); audioCtxs.push(c);
+  }
+  try{ await c.resume(); }catch(_){}
+  if(c.state!=="running") return {ok:false,why:"音が止まったままです（state: "+c.state+"）",state:c.state};
+  try{
+    const o=c.createOscillator(), g=c.createGain();
+    o.type="square"; o.frequency.value=880;
+    g.gain.value=0.0001;
+    o.connect(g).connect(c.destination);
+    const t=c.currentTime;
+    g.gain.exponentialRampToValueAtTime(0.12,t+0.02);   // 耳に優しく立ち上げる
+    g.gain.exponentialRampToValueAtTime(0.0001,t+0.45);
+    o.start(t); o.stop(t+0.5);
+  }catch(err){ return {ok:false,why:"テスト音を鳴らせません: "+err.message,state:c.state}; }
+  return {ok:true,state:c.state};
+}
+$("#soundBtn").addEventListener("click", async ()=>{
+  const fixed=ejsUnmute();                      // 本体側が無音なら先に戻す
+  const r=await beepTest();                     // 押した操作の中なので iOS でも鳴らせる
+  if(!r.ok){ slotNote("音が鳴らせません: "+r.why+(fixed?"／"+fixed:"")); return; }
+  slotNote("テスト音を鳴らしました"+(fixed?"（"+fixed+"）":"")
+    +"。聞こえたのにゲームの音だけ出ないなら本体側の音量、"
+    +"どちらも聞こえないなら端末かタブがミュートです");
+});
+
 $("#probeBtn").addEventListener("click", async ()=>{
   $("#probe").textContent="調べています…";
   $("#probe").textContent = (await emuReport()) + "\n\n" + apiText()
