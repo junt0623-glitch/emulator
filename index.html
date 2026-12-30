@@ -98,6 +98,8 @@ button.key{border-color:#5c5231;background:linear-gradient(#3a3421,#2b2718);colo
 #screen{background:#0c0e12;border:1px solid var(--edge);border-radius:6px;overflow:hidden;
   width:100%;aspect-ratio:4/3;max-height:70dvh}
 #screen:fullscreen{border:0;border-radius:0;max-height:none;aspect-ratio:auto;height:100%}
+/* 描画解像度を下げているので、引き伸ばしでドットがぼやけないようにする */
+#screen canvas{image-rendering:pixelated}
 #stage:fullscreen{background:var(--chassis)}
 #tapStart{position:absolute;inset:0;width:100%;height:100%;z-index:50;border:0;border-radius:6px;
   background:rgba(12,14,18,.6);color:var(--ivory);font-family:var(--body);font-size:17px;
@@ -361,6 +363,21 @@ p.help{font-size:12.5px;color:var(--dim);line-height:1.7;margin:8px 0 0}
    ROM切替はページ再読込方式（コアの取り違えを防ぐため）
    ========================================================= */
 const EJS_CDN = "https://cdn.emulatorjs.org/stable/data/";
+
+/* ---------- 描画解像度を下げる（省電力） ----------
+   EmulatorJS は canvas の描画解像度を「CSS表示サイズ × devicePixelRatio」で決める。
+   iPad は DPR=2 なので、804×605 の表示に対して 1608×1209（約1.9メガピクセル）を
+   毎フレーム描いていた。元の絵は NES 256×240 / SFC 256×224 しかないので、
+   2倍で描いても引き伸ばし率が上がるだけで情報は増えない。
+
+   そこで DPR を 1 として扱わせ、描く画素数を約4分の1にする。
+   EmulatorJS の内部には触らず、ブラウザ標準の値だけを変える。
+   この上書きは loader.js を読み込むより前に済んでいる必要があるので、
+   順序を崩さないこと。 */
+try{
+  if(window.devicePixelRatio>1)
+    Object.defineProperty(window,"devicePixelRatio",{configurable:true,get:()=>1});
+}catch(e){}
 const $ = s => document.querySelector(s);
 const toastEl = $("#toast");
 let toastT;
