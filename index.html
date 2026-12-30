@@ -419,6 +419,32 @@ async function resumeAudio(){
     try{ await c.resume(); }catch(err){}
   }
 }
+
+/* ---------- 音声の解禁 ----------
+   Chrome も iOS Safari も「最初のユーザー操作より前に作られた AudioContext」を
+   鳴らさない。EmulatorJS は開始ボタンを押した直後に AudioContext を作るため、
+   ここを押さえないと無音のまま始まり、さらに音待ちで描画ごと止まることがある。
+
+   対策は定石どおり、最初の操作のなかで無音の音を1回鳴らしてページの音声を
+   解禁しておくこと。一度解禁すると、そのあとに作られる AudioContext も
+   最初から running で始まる。 */
+let audioUnlocked=false;
+function unlockAudio(){
+  if(audioUnlocked) return;
+  const AC=window.AudioContext||window.webkitAudioContext;
+  if(!AC) return;
+  try{
+    collectAudio();
+    const c=audioCtxs[0] || new AC();      // 既にあればそれを使う（無駄に増やさない）
+    if(!audioCtxs.includes(c)) audioCtxs.push(c);
+    try{ c.resume(); }catch(_){}
+    // 長さ1サンプルの無音を鳴らす。これが「音を出した」実績になる
+    const b=c.createBuffer(1,1,22050);
+    const s=c.createBufferSource();
+    s.buffer=b; s.connect(c.destination); s.start(0);
+    audioUnlocked=true;
+  }catch(e){}
+}
 /* 復帰しうる場面すべてで試す。iOS は操作の中でしか resume できないので、
    パッドや画面へのタップでも必ず試す（自前パッドの preventDefault は
    ユーザー操作の扱いに影響しない） */
@@ -428,6 +454,7 @@ let emuStalled=false;   // 本体の描画が止まっているか
 let audioWarned=false;
 ["pointerdown","touchend","click","keydown"].forEach(t=>
   addEventListener(t,()=>{
+    unlockAudio();           // 最初の操作で音声を解禁する（以降は何もしない）
     // 止まっているなら、操作のなかでしか出来ない復帰をここで試す
     if(emuStalled){
       resumeAudio();
@@ -505,7 +532,15 @@ async function cachedCores(){
 /* 「保存済み」は localStorage のフラグだけで決めない。
    本体（loader.js）と、その機種で実際に使われたコアの両方が
    キャッシュに残っているときだけオフライン可と表示する */
+const canCache = !!(window.caches && ("serviceWorker" in navigator));
 async function paintReady(){
+  if(!canCache){   // iOSのChromeなど。オフライン保存の仕組みが使えない
+    document.querySelectorAll("[data-ready]").forEach(el=>{
+      el.textContent="このブラウザはオフライン保存に非対応";
+      el.classList.remove("ready");
+    });
+    return;
+  }
   const haveLoader=await cacheHit(EJS_CDN+"loader.js");
   for(const el of document.querySelectorAll("[data-ready]")){
     const sys=el.dataset.ready;
@@ -1297,6 +1332,7 @@ $("#slots").addEventListener("click", async e=>{
 /* ---------- 全画面 / 戻る ---------- */
 /* ---------- タップして開始（EmulatorJS内部ボタンが反応しない端末向けの保険） ---------- */
 $("#tapStart").addEventListener("click", ()=>{
+  unlockAudio();            // 本体が AudioContext を作る直前に解禁しておく
   const inner = document.querySelector(".ejs_start_button");
   if(inner){ inner.click(); }
   $("#tapStart").classList.add("hidden");
