@@ -428,6 +428,28 @@ async function resumeAudio(){
    対策は定石どおり、最初の操作のなかで無音の音を1回鳴らしてページの音声を
    解禁しておくこと。一度解禁すると、そのあとに作られる AudioContext も
    最初から running で始まる。 */
+/* ---------- iOS のサイレントスイッチ対策 ----------
+   iOS は WebAudio の音をサイレントスイッチ（コントロールセンターの消音）で
+   消してしまう。ところが <audio> 要素を鳴らすと音声セッションが「再生」扱いに
+   変わり、以降は WebAudio もサイレント中に鳴るようになる。
+   そこで無音のWAVをループ再生させておく。中身が無音なので耳には何も聞こえない。
+   副作用として、コントロールセンターの再生中表示に出ることがある。 */
+const SILENT_WAV="data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQIAAAAAAA==";
+let silentEl=null;
+function keepAudioSession(){
+  try{
+    if(silentEl){ const p=silentEl.play(); if(p&&p.catch) p.catch(()=>{}); return; }
+    const a=document.createElement("audio");
+    a.setAttribute("playsinline","");    // 全画面再生に奪われないように
+    a.setAttribute("preload","auto");
+    a.loop=true; a.src=SILENT_WAV;
+    a.style.display="none";
+    document.body.appendChild(a);
+    const p=a.play(); if(p&&p.catch) p.catch(()=>{});
+    silentEl=a;
+  }catch(e){}
+}
+
 let audioUnlocked=false;
 function unlockAudio(){
   if(audioUnlocked) return;
@@ -443,6 +465,7 @@ function unlockAudio(){
     const b=c.createBuffer(1,1,22050);
     const s=c.createBufferSource();
     s.buffer=b; s.connect(c.destination); s.start(0);
+    keepAudioSession();      // サイレントスイッチで消されないようにする
     audioUnlocked=true;
   }catch(e){}
 }
@@ -481,13 +504,17 @@ function tidyUnlockAudio(){
 /* 復帰しうる場面すべてで試す。iOS は操作の中でしか resume できないので、
    パッドや画面へのタップでも必ず試す（自前パッドの preventDefault は
    ユーザー操作の扱いに影響しない） */
-["visibilitychange","pageshow","focus","resume"].forEach(t=>
-  addEventListener(t,()=>{ if(!document.hidden) resumeAudio(); }));
+/* visibilitychange は document で発火するので、window だけだと取りこぼす */
+["visibilitychange","pageshow","focus","resume"].forEach(t=>{
+  const h=()=>{ if(!document.hidden){ resumeAudio(); if(silentEl) keepAudioSession(); } };
+  addEventListener(t,h); document.addEventListener(t,h);
+});
 let emuStalled=false;   // 本体の描画が止まっているか
 let audioWarned=false;
 ["pointerdown","touchend","click","keydown"].forEach(t=>
   addEventListener(t,()=>{
     unlockAudio();           // 最初の操作で音声を解禁する（以降は何もしない）
+    if(silentEl&&silentEl.paused) keepAudioSession();   // 止まっていたら鳴らし直す
     // 止まっているなら、操作のなかでしか出来ない復帰をここで試す
     if(emuStalled){
       resumeAudio();
@@ -944,6 +971,9 @@ async function emuReport(){
       : conn===0 ? "  → 本体が出力に何も繋いでいません（本体側が音を出していない）"
                  : "  → 本体は音を出しています。無音なら端末かタブのミュートです");
   }
+  L.push("サイレント対策: "+(silentEl
+    ? (silentEl.paused?"止まっています（サイレント中は鳴りません）":"動作中")
+    : "未開始（画面を一度タップしてください）"));
   const v=ejsVolumeInfo();
   if(v&&Object.keys(v).length)
     L.push("本体の音量: "+Object.entries(v).map(([k,x])=>k+"="+x).join(", "));
@@ -1008,6 +1038,7 @@ async function beepTest(){
   return {ok:true,state:c.state};
 }
 $("#soundBtn").addEventListener("click", async ()=>{
+  keepAudioSession();                           // サイレント対策を入れ直す
   const fixed=ejsUnmute();                      // 本体側が無音なら先に戻す
   const r=await beepTest();                     // 押した操作の中なので iOS でも鳴らせる
   if(!r.ok){ slotNote("音が鳴らせません: "+r.why+(fixed?"／"+fixed:"")); return; }
