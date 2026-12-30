@@ -504,9 +504,37 @@ function tidyUnlockAudio(){
 /* 復帰しうる場面すべてで試す。iOS は操作の中でしか resume できないので、
    パッドや画面へのタップでも必ず試す（自前パッドの preventDefault は
    ユーザー操作の扱いに影響しない） */
+/* ---------- 省電力：裏に回ったら止める ----------
+   無音ループを鳴らしたままだと、ページが「メディア再生中」とみなされて
+   バックグラウンドでも停止せず、画面を消してもエミュレータが回り続ける。
+   そこで裏に回ったら描画ループと無音ループを止め、戻ったら再開する。
+
+   AudioContext は止めない。iOS は操作の中でしか戻せず、止めてしまうと
+   音待ちで描画ごと固まるため（過去に起きた失敗10）。 */
+let autoPaused=false;
+function powerSave(hidden){
+  const gm=window.EJS_emulator&&window.EJS_emulator.gameManager;
+  const emu=window.EJS_emulator;
+  if(hidden){
+    if(silentEl&&!silentEl.paused){ try{ silentEl.pause(); }catch(_){} }
+    // 利用者が自分で止めている場合は触らない（戻したときに勝手に再開させない）
+    const alreadyPaused = !!(emu&&emu.paused===true);
+    if(!autoPaused&&!alreadyPaused&&gm&&typeof gm.toggleMainLoop==="function"){
+      try{ gm.toggleMainLoop(0); autoPaused=true; }catch(_){}
+    }
+  }else{
+    // 自分で止めたときだけ戻す（利用者が歯車メニューで止めた場合は触らない）
+    if(autoPaused&&gm&&typeof gm.toggleMainLoop==="function"){
+      try{ gm.toggleMainLoop(1); }catch(_){}
+      autoPaused=false;
+    }
+    resumeAudio();
+    if(silentEl) keepAudioSession();
+  }
+}
 /* visibilitychange は document で発火するので、window だけだと取りこぼす */
 ["visibilitychange","pageshow","focus","resume"].forEach(t=>{
-  const h=()=>{ if(!document.hidden){ resumeAudio(); if(silentEl) keepAudioSession(); } };
+  const h=()=>powerSave(document.hidden);
   addEventListener(t,h); document.addEventListener(t,h);
 });
 let emuStalled=false;   // 本体の描画が止まっているか
@@ -884,7 +912,10 @@ let ffSweepT;
 function ffSweep(){
   ffSilenceApi(); clearInterval(ffSweepT);
   let n=0;
-  ffSweepT=setInterval(()=>{ ffHideIn(document.body); if(++n>30) clearInterval(ffSweepT); },200);
+  ffSweepT=setInterval(()=>{
+    if(!document.hidden) ffHideIn(document.body);     // 裏では走らせない（省電力）
+    if(++n>30) clearInterval(ffSweepT);
+  },200);
 }
 /* 画面の外（body直下や全画面用の入れ物）に出す実装もありうるので body 全体を見る */
 /* 画面に重なっている要素を書き出す。
@@ -1064,6 +1095,7 @@ $("#reviveBtn").addEventListener("click", async ()=>{
 });
 
 new MutationObserver(ms=>{
+  if(document.hidden) return;        // 裏では余計な処理をしない（省電力）
   ffSilenceApi();
   for(const m of ms){
     m.addedNodes.forEach(ffHideIn);
@@ -1071,7 +1103,10 @@ new MutationObserver(ms=>{
   }
 }).observe(document.body,{childList:true,subtree:true,characterData:true});
 /* 監視で拾えない出し方（属性やCSSでの出し入れ等）に備えた保険 */
-setInterval(()=>{ if(!$("#runner").classList.contains("hidden")) ffHideIn(document.body); },1000);
+setInterval(()=>{
+  if(document.hidden) return;                       // 裏では走らせない（省電力）
+  if(!$("#runner").classList.contains("hidden")) ffHideIn(document.body);
+},1000);
 
 /* ---------- 速度 ---------- */
 let currentSpeed=1;
