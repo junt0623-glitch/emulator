@@ -435,7 +435,8 @@ function unlockAudio(){
   if(!AC) return;
   try{
     collectAudio();
-    const c=audioCtxs[0] || new AC();      // 既にあればそれを使う（無駄に増やさない）
+    let c=audioCtxs[0];
+    if(!c){ c=new AC(); c.__unlock=true; }   // 自前の解禁用だと分かるよう印を付ける
     if(!audioCtxs.includes(c)) audioCtxs.push(c);
     try{ c.resume(); }catch(_){}
     // 長さ1サンプルの無音を鳴らす。これが「音を出した」実績になる
@@ -445,6 +446,38 @@ function unlockAudio(){
     audioUnlocked=true;
   }catch(e){}
 }
+/* 本体の AudioContext（解禁用に自分で作ったものは除く）。
+   テスト音も計測もこちらを対象にしないと、別の経路を見てしまう */
+function emuAudio(){
+  collectAudio();
+  return audioCtxs.find(c=>!c.__unlock) || audioCtxs[0] || null;
+}
+/* 本体の音声が立ち上がったら、解禁用は閉じる。
+   iOS は同時に持てる AudioContext が限られ、余分なものが音を妨げることがある */
+function tidyUnlockAudio(){
+  const emu=audioCtxs.find(c=>!c.__unlock);
+  if(!emu||emu.state!=="running") return;
+  for(let i=audioCtxs.length-1;i>=0;i--){
+    const c=audioCtxs[i];
+    if(!c.__unlock) continue;
+    try{ if(typeof c.close==="function") c.close(); }catch(_){}
+    audioCtxs.splice(i,1);
+  }
+}
+/* 本体が本当に音を出そうとしているかを見るため、出力への接続回数を数える。
+   0 のままなら、鳴らないのは端末側ではなく本体が音を出していないということ */
+(function countAudioConnections(){
+  try{
+    const AN=window.AudioNode&&AudioNode.prototype;
+    if(!AN||AN.__counted) return;
+    const orig=AN.connect;
+    AN.connect=function(dest,...rest){
+      try{ if(dest&&dest.context) dest.context.__conn=(dest.context.__conn||0)+1; }catch(_){}
+      return orig.apply(this,[dest,...rest]);
+    };
+    AN.__counted=true;
+  }catch(e){}
+})();
 /* 復帰しうる場面すべてで試す。iOS は操作の中でしか resume できないので、
    パッドや画面へのタップでも必ず試す（自前パッドの preventDefault は
    ユーザー操作の扱いに影響しない） */
@@ -893,16 +926,23 @@ async function emuReport(){
   const f=await emuFrames(gm,400);
   L.push(f ? "frame: "+f.from+" → "+f.to+(f.alive?"（動いています）":"（進んでいません＝止まっています）")
            : "frame: 取得できません");
-  collectAudio();
-  L.push("音声: "+(audioCtxs.length?audioCtxs.map(c=>c.state).join(", "):"未捕捉")
-    +(audioCtxs.some(c=>c.state!=="running")?" ← running でないと本体が止まります":""));
+  tidyUnlockAudio();
+  L.push("音声: "+(audioCtxs.length
+    ? audioCtxs.map(c=>(c.__unlock?"解禁用":"本体")+"="+c.state
+        +"/出力接続"+(c.__conn||0)+"回").join(", ")
+    : "未捕捉"));
   // running でも実際に音を処理しているとは限らない。時計が進むかで確かめる
-  if(audioCtxs.length){
-    const c=audioCtxs[0], t0=c.currentTime;
+  const ac=emuAudio();
+  if(ac){
+    const t0=ac.currentTime;
     await new Promise(r=>setTimeout(r,250));
-    L.push("音声の時計: "+t0.toFixed(2)+" → "+c.currentTime.toFixed(2)
-      +(c.currentTime>t0 ? "（処理は動いています。無音なら端末かタブのミュート）"
-                         : "（止まっています）"));
+    const moved=ac.currentTime>t0;
+    const conn=ac.__conn||0;
+    L.push("本体の音声: "+ac.state+" / 時計 "+t0.toFixed(2)+"→"+ac.currentTime.toFixed(2)
+      +" / 出力への接続 "+conn+"回");
+    L.push(!moved ? "  → 音声処理が止まっています"
+      : conn===0 ? "  → 本体が出力に何も繋いでいません（本体側が音を出していない）"
+                 : "  → 本体は音を出しています。無音なら端末かタブのミュートです");
   }
   const v=ejsVolumeInfo();
   if(v&&Object.keys(v).length)
@@ -946,8 +986,8 @@ function ejsUnmute(){
 }
 /* エミュレータと同じ AudioContext で短いテスト音を鳴らす */
 async function beepTest(){
-  collectAudio();
-  let c=audioCtxs[0];
+  tidyUnlockAudio();
+  let c=emuAudio();            // 本体と同じ経路で鳴らさないと切り分けにならない
   if(!c){
     const AC=window.AudioContext||window.webkitAudioContext;
     if(!AC) return {ok:false,why:"この端末では音を扱えません"};
